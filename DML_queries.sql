@@ -1,5 +1,6 @@
 -- 1. Запросы к спроектированной базе
 
+
 /*
 Поиск поездок по ключевым объектам маршрута, диапазону стоимости и статусу
 Назначение: выборка завершённых или выполняемых заказов стоимостью от 250 до 1500 руб., связанных с ул. Ленина или аэропортом Толмачёво, 
@@ -136,3 +137,73 @@ SELECT
     ROUND(price * 100.0 / SUM(price) OVER (PARTITION BY tariff_name), 2) AS share_in_tariff_pct
 FROM completed_trips
 ORDER BY tariff_total_revenue DESC, rank_in_tariff ASC;
+
+
+-- 2. Предаствление для демонстрации оценки качества работы водителей
+
+
+CREATE OR REPLACE VIEW vw_driver_performance AS
+SELECT
+    d.driver_id,
+    d.full_name AS driver_name,
+    COALESCE(c.brand || ' ' || c.model || ' (' || c.manufacture_year || ')', 'Авто не привязано') AS car_info,
+    COALESCE(t.name, '—') AS tariff_name,
+    COUNT(o.order_id) AS completed_trips,
+    COALESCE(SUM(o.price), 0.00) AS total_revenue,
+    ROUND(AVG(r.score), 2) AS avg_rating,
+    CASE
+        WHEN AVG(r.score) >= 4.80 THEN 'Топ-водитель'
+        WHEN AVG(r.score) >= 4.00 THEN 'Надёжный водитель'
+        WHEN AVG(r.score) IS NULL THEN 'Новый / без оценок'
+        ELSE 'Требует проверки качества'
+    END AS service_category
+FROM drivers d
+LEFT JOIN cars c ON d.driver_id = c.driver_id
+LEFT JOIN tariffs t ON c.tariff_id = t.tariff_id
+LEFT JOIN orders o ON d.driver_id = o.driver_id AND o.status = 'completed'
+LEFT JOIN ratings r ON o.order_id = r.order_id
+GROUP BY d.driver_id, d.full_name, c.brand, c.model, c.manufacture_year, t.name;
+
+-- Проверка работы представления:
+SELECT * FROM vw_driver_performance ORDER BY total_revenue DESC;
+
+
+-- 3. Функция расчета вывода зарплаты за неделю для водителя
+
+
+CREATE OR REPLACE FUNCTION fn_get_driver_payout(
+    p_driver_id INT,
+    p_commission_pct NUMERIC DEFAULT 15.0
+)
+RETURNS NUMERIC(10, 2)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_total_revenue NUMERIC(10, 2);
+    v_payout NUMERIC(10, 2);
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM drivers WHERE driver_id = p_driver_id) THEN
+        RAISE EXCEPTION 'Водитель с ID % не найден', p_driver_id;
+    END IF;
+
+    SELECT COALESCE(SUM(p.amount), 0.00)
+    INTO v_total_revenue
+    FROM orders o
+    INNER JOIN payments p ON o.order_id = p.order_id
+    WHERE o.driver_id = p_driver_id
+      AND o.status = 'completed'
+      AND p.status = 'paid';
+
+    IF v_total_revenue = 0 THEN
+        RETURN 0.00;
+    END IF;
+
+    v_payout := ROUND(v_total_revenue * (1 - p_commission_pct / 100.0), 2);
+    RETURN v_payout;
+END;
+$$;
+
+-- Проверка работы функции (со значением комиссии по умолчанию 15% и со ставкой 10%):
+SELECT
+    fn_get_driver_payout(1) AS payout_default_commission,
+    fn_get_driver_payout(1, 10.0) AS payout_10_pct_commission;
