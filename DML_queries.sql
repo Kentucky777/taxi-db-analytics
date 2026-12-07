@@ -95,5 +95,44 @@ ORDER BY client_avg_check DESC;
 
 
 /*
-
+Поиск водителей, ещё не выполнивших ни одного заказа
+Назначение: получение идентификатора и ФИО водителей, по которым в системе пока отсутствуют заказы (для приоритетного распределения новых заявок).
 */
+SELECT
+    d.driver_id,
+    d.full_name
+FROM drivers d
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM orders o
+    WHERE o.driver_id = d.driver_id
+);
+
+
+/*
+Ранжирование поездок и расчёт долей выручки в разрезе тарифов
+Назначение: построение рейтинга завершённых поездок по стоимости внутри каждого тарифного класса с расчётом общей выручки тарифа и процентного вклада каждой поездки.
+*/
+WITH completed_trips AS (
+    SELECT
+        o.order_id,
+        t.name AS tariff_name,
+        d.full_name AS driver_name,
+        o.pickup_address || ' -> ' || o.dropoff_address AS route,
+        o.price
+    FROM orders o
+    INNER JOIN tariffs t ON o.tariff_id = t.tariff_id
+    INNER JOIN drivers d ON o.driver_id = d.driver_id
+    WHERE o.status = 'completed'
+)
+SELECT
+    tariff_name,
+    order_id,
+    driver_name,
+    route,
+    price,
+    ROW_NUMBER() OVER (PARTITION BY tariff_name ORDER BY price DESC) AS rank_in_tariff,
+    SUM(price) OVER (PARTITION BY tariff_name) AS tariff_total_revenue,
+    ROUND(price * 100.0 / SUM(price) OVER (PARTITION BY tariff_name), 2) AS share_in_tariff_pct
+FROM completed_trips
+ORDER BY tariff_total_revenue DESC, rank_in_tariff ASC;
